@@ -160,10 +160,36 @@ mkdir -p "$SYSEXT_DIR/apex" "$SYSEXT_DIR/etc/init" "$SYSEXT_DIR/bin/hw" "$SYSEXT
          "$PROD_DIR/etc/selinux/mapping" \
          "$SYS_DIR/etc/init" "$SYS_DIR/etc/selinux/mapping" "$SYS_DIR/etc/vintf"
 
-# 4.1 VNDK 30 APEX
-echo "=== Installing native Android 17 com.android.vndk.v30.apex ==="
+# 4.1 VNDK 30 APEX (deduplicate against donor /system/apex first — duplicate module causes apexd-bootstrap SIGABRT!)
+echo "=== Installing native Android 17 com.android.vndk.v30.apex (deduplicated) ==="
+rm -rf "$SYS_DIR/apex"/com.android.vndk.v30* \
+       "$SYSEXT_DIR/apex"/com.android.vndk.v30* \
+       "$PROD_DIR/apex"/com.android.vndk.v30* \
+       "$SYSEXT_DIR/apex"/com.android.hardware.biometrics.fingerprint.virtual* 2>/dev/null || true
 cp -f "$VNDK_APEX" "$SYSEXT_DIR/apex/com.android.vndk.v30.apex"
 chmod 0644 "$SYSEXT_DIR/apex/com.android.vndk.v30.apex"
+python3 - "$SYS_DIR/apex" "$SYSEXT_DIR/apex" "$PROD_DIR/apex" <<'PY'
+import sys
+from pathlib import Path
+seen = {}
+dups = []
+for d in map(Path, sys.argv[1:]):
+    if not d.is_dir(): continue
+    for p in sorted(d.iterdir()):
+        if not (p.name.endswith(".apex") or p.name.endswith(".capex")):
+            continue
+        key = p.name.replace("_compressed.apex", ".apex").replace(".capex", ".apex")
+        if key in seen:
+            dups.append((key, str(seen[key]), str(p)))
+        else:
+            seen[key] = p
+print(f"  [APEX-GATE] Total unique APEX packages: {len(seen)}")
+if dups:
+    for k, a, b in dups:
+        print(f"  [ERROR] Duplicate APEX {k}: {a} vs {b}")
+    sys.exit(1)
+print("  [PASS] Zero duplicate APEX modules across system/system_ext/product!")
+PY
 
 # 4.2 SELinux 30.0 mappings + automated sanitizer + real secilc gate against frozen PCHM30 Android 11 vendor!
 install_cil_if_missing() {
