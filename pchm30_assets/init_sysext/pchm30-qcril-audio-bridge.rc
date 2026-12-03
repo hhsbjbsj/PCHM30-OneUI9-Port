@@ -1,0 +1,10 @@
+# PCHM30 audio XML direct read-only bind-mounts (SELinux Enforcing compatible via vendor_configs_file label)
+on init
+    stop vendor.atfwd
+
+on property:init.svc.vendor.atfwd=running
+    stop vendor.atfwd
+
+on post-fs
+    mount none /system_ext/etc/pchm30/audio_policy_configuration.xml /vendor/etc/audio_policy_configuration.xml bind
+    mount none /system_ext/etc/pchm30/mixer_paths.xml /odm/etc/mixer_paths.xml bind

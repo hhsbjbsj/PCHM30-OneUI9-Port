@@ -1,0 +1,133 @@
+name: Build PCHM30 One UI 9 (Android 17) EROFS Port
+
+on:
+  workflow_dispatch:
+    inputs:
+      donor_url:
+        description: 'Samsung One UI 9 (Android 17) GSI / System Image URL'
+        required: true
+        default: 'https://sourceforge.net/projects/shortgsi/files/One%20UI%209/XSGI_A17_UI9.img/download'
+        type: string
+      selinux_mode:
+        description: 'Boot SELinux mode (use permissive for initial One UI 9 bring-up)'
+        required: true
+        default: 'permissive'
+        type: choice
+        options:
+          - 'permissive'
+          - 'enforcing'
+
+permissions:
+  contents: write
+
+jobs:
+  build-oneui9:
+    name: Build One UI 9 EROFS + Boot for PCHM30
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Free runner disk space for One UI 9 image + extraction
+        run: |
+          df -h
+          AAPT2_BIN="$(ls -v /usr/local/lib/android/sdk/build-tools/*/aapt2 2>/dev/null | tail -n1 || true)"
+          if [ -n "$AAPT2_BIN" ]; then
+            sudo install -m 0755 "$AAPT2_BIN" /usr/local/bin/aapt2
+            echo "Preserved modern aapt2: $AAPT2_BIN"
+          fi
+          ANDROID_JAR="$(ls -v /usr/local/lib/android/sdk/platforms/android-*/android.jar 2>/dev/null | tail -n1 || true)"
+          if [ -n "$ANDROID_JAR" ]; then
+            sudo install -m 0644 "$ANDROID_JAR" /usr/local/share/android-sdk-platform.jar
+            echo "Preserved modern android.jar: $ANDROID_JAR"
+          fi
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost || true
+          df -h
+
+      - name: Checkout PCHM30-OneUI9-Port
+        uses: actions/checkout@v4
+
+      - name: Install build tooling (erofs-utils, aria2, zstd, xz-utils, magiskboot, secilc)
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update
+          sudo apt-get install -y erofs-utils aria2 zstd cpio unzip xz-utils file android-sdk-libsparse-utils apksigner zipalign aapt secilc
+
+          curl -fSL "https://github.com/topjohnwu/Magisk/releases/download/v31.1/Magisk-v31.1.apk" -o /tmp/magisk.apk
+          unzip -o -j /tmp/magisk.apk lib/x86_64/libmagiskboot.so -d /tmp
+          sudo install -m 0755 /tmp/libmagiskboot.so /usr/local/bin/magiskboot
+          rm -f /tmp/magisk.apk /tmp/libmagiskboot.so
+
+      - name: Download PCHM30 Android 17 base assets (boot-run9.img + Run28 A17 kernel + VNDK 30 APEX)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          mkdir -p /tmp/base_assets
+          gh release download pchm30-a17-assets-v1 \
+            -R hhsbjbsj/PCHM30-ColorOS17-Port \
+            -p boot-run9.img \
+            -p kernel-run28-a17.Image \
+            -p com.android.vndk.v30.apex \
+            -D /tmp/base_assets
+          ls -lh /tmp/base_assets
+
+      - name: Build patched boot-oneui9.img (Run28 A17 kernel + EROFS /system)
+        run: |
+          set -Eeuo pipefail
+          mkdir -p /tmp/oneui9_out
+          chmod +x scripts/patch_boot_oneui9.sh scripts/build_oneui9_erofs.sh
+          ./scripts/patch_boot_oneui9.sh \
+            /tmp/base_assets/boot-run9.img \
+            /tmp/oneui9_out/boot-oneui9.img \
+            "${{ inputs.selinux_mode }}" \
+            1 \
+            /tmp/base_assets/kernel-run28-a17.Image
+
+      - name: Build single-partition One UI 9 EROFS system.img (<= 5.10 GiB)
+        run: |
+          set -Eeuo pipefail
+          sudo ./scripts/build_oneui9_erofs.sh \
+            "${{ inputs.donor_url }}" \
+            "$PWD/pchm30_assets" \
+            /tmp/base_assets/com.android.vndk.v30.apex \
+            /tmp/oneui9_out
+          sudo chown -R "$(id -u):$(id -g)" /tmp/oneui9_out
+          ls -lh /tmp/oneui9_out
+
+      - name: Compress and split system-oneui9-erofs.img for GitHub Release (<= 1.8 GiB parts)
+        run: |
+          set -Eeuo pipefail
+          cd /tmp/oneui9_out
+          zstd -T0 -3 --rm system-oneui9-erofs.img -o system-oneui9-erofs.img.zst
+          split -b 1800M -d --additional-suffix="" system-oneui9-erofs.img.zst system-oneui9-erofs.img.zst.part
+          rm -f system-oneui9-erofs.img.zst
+          sha256sum boot-oneui9.img system-oneui9-erofs.img.zst.part* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          ls -lh
+
+      - name: Publish Release with boot-oneui9.img and system-oneui9-erofs.img parts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          TAG="oneui9-pchm30-run${{ github.run_number }}"
+          NOTES=$(cat <<EOF
+          ## PCHM30 Samsung One UI 9 (Android 17) EROFS Port (Build #${{ github.run_number }})
+          - **Donor**: \`${{ inputs.donor_url }}\`
+          - **SELinux mode**: \`${{ inputs.selinux_mode }}\`
+          - **Target partition**: Stock \`/dev/block/sda7\` (5.10 GiB, NO repartition needed)
+
+          ### Build Report
+          \`\`\`
+          $(cat /tmp/oneui9_out/build-report.txt)
+          \`\`\`
+          EOF
+          )
+          gh release create "$TAG" \
+            --title "PCHM30 One UI 9 (Android 17) Build #${{ github.run_number }}" \
+            --notes "$NOTES" \
+            /tmp/oneui9_out/boot-oneui9.img \
+            /tmp/oneui9_out/system-oneui9-erofs.img.zst.part* \
+            /tmp/oneui9_out/SHA256SUMS.txt \
+            /tmp/oneui9_out/build-report.txt \
+            /tmp/oneui9_out/sizes-before-debloat.txt \
+            /tmp/oneui9_out/sizes-after-debloat.txt
