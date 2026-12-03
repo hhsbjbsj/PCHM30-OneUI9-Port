@@ -488,7 +488,15 @@ for nbrc in "$SYS_DIR/etc/init"/netbpfload*.rc "$SYSEXT_DIR/etc/init"/netbpfload
 done
 
 # 4.6 Disable Samsung hardware-only / Knox / Linux-6.x crasher init daemons
-rm -f "$SYSEXT_DIR/bin/qseelogd" "$SYS_DIR/bin/qseelogd" 2>/dev/null || true
+# CRITICAL: Remove GSI xgsi-usb.rc — it mounts functionfs adb in post-fs-data, which collides
+# with PCHM30 /vendor/etc/init/hw/init.qcom.usb.rc's mount functionfs adb on boot and triggers
+# a Linux 4.14 ffs_fs_mount kernel panic in PID 1 (init)!
+rm -f "$SYS_DIR/etc/init/xgsi-usb.rc" "$SYSEXT_DIR/bin/qseelogd" "$SYS_DIR/bin/qseelogd" 2>/dev/null || true
+if grep -rn "mount functionfs" "$SYS_DIR/etc/init" "$SYSEXT_DIR/etc/init" "$PROD_DIR/etc/init" 2>/dev/null; then
+  echo "[ERROR] Residual 'mount functionfs' found in system init — would double-mount & panic Linux 4.14 ffs_fs_mount!"
+  exit 1
+fi
+echo "  [PASS] Removed xgsi-usb.rc and verified zero duplicate 'mount functionfs' in system init"
 python3 - "$SYS_DIR/etc/init" "$SYSEXT_DIR/etc/init" "$PROD_DIR/etc/init" <<'PY'
 import re, sys
 from pathlib import Path
